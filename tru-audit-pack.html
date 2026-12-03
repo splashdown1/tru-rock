@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>TRU Audit Pack</title>
+<style>
+:root{color-scheme:dark;--bg:#14110e;--ink:#f4ecdf;--muted:#b7a898;--line:#493a2d;--accent:#d7a26a;--card:#211a14;--soft:#0e0c0a;--pass:#b5d68a;--fail:#ef8c79}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Georgia,serif}main{max-width:1100px;margin:auto;padding:24px 16px 48px}h1{font-size:clamp(25px,5vw,38px);font-weight:normal;letter-spacing:.08em;margin:0}h1 span{color:var(--accent)}h2{font-size:20px;font-weight:normal;margin:24px 0 7px;color:var(--accent)}p,.hint{color:var(--muted)}.panels{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:14px}label{display:block;color:var(--accent);margin:14px 0 6px}textarea{display:block;width:100%;min-height:180px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--soft);color:var(--ink);font:13px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;resize:vertical}#metadata{min-height:125px}#logs{min-height:180px}textarea:focus-visible,button:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.hint{font-size:13px;margin:4px 0 0}.actions{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}button,select{font:inherit;border:1px solid var(--line);border-radius:8px;padding:9px 13px}button{background:var(--accent);color:#1a140c;font-weight:bold;cursor:pointer}button.secondary,select{background:var(--card);color:var(--ink)}.summary{padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card)}.summary.pass{color:var(--pass)}.summary.fail{color:var(--fail)}table{width:100%;border-collapse:collapse;margin:10px 0 18px;background:var(--card)}th,td{text-align:left;vertical-align:top;padding:9px;border:1px solid var(--line);overflow-wrap:anywhere}th{color:var(--accent);font-weight:normal}.pass{color:var(--pass)}.fail{color:var(--fail);font-weight:bold}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:12px;min-height:120px;font:13px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}.format-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.format-row label{margin:8px 0}.format-row select{margin:0}@media(max-width:650px){table,tbody,tr,td{display:block}thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}tr{border:1px solid var(--line);margin:0 0 10px}td{border:0;border-bottom:1px solid var(--line)}td:last-child{border:0}td::before{content:attr(data-label) " · ";color:var(--accent)}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>TRU <span>AUDIT PACK</span></h1>
+<p>Paste PR metadata, changed-file content or a unified diff, and Actions logs. Checks and report generation run locally in this page. Nothing is sent anywhere.</p>
+</header>
+<section aria-labelledby="input-heading">
+<h2 id="input-heading">Input panels</h2>
+<div class="panels">
+<div><label for="metadata">Repository and PR metadata</label><textarea id="metadata" spellcheck="false" placeholder="not packed" autocomplete="off"></textarea><p class="hint">Paste repository, PR number/title, branches, and check summaries. Empty input is reported as not packed.</p></div>
+<div><label for="source">Changed file contents or unified diff</label><textarea id="source" spellcheck="false" placeholder="not packed" autocomplete="off"></textarea><p class="hint">The scanner examines this panel for prohibited signatures and counts paths in unified-diff headers.</p></div>
+<div><label for="logs">Actions check logs</label><textarea id="logs" spellcheck="false" placeholder="not packed" autocomplete="off"></textarea><p class="hint">Paste relevant check output. Empty input is reported as not packed.</p></div>
+</div>
+<div class="actions"><button id="run" type="button">Run local audit</button></div>
+</section>
+<section aria-labelledby="checks-heading">
+<h2 id="checks-heading">TRU lane-law checks</h2>
+<p id="summary" class="summary" role="status" aria-live="polite">Audit not run. Empty fields will be reported as not packed.</p>
+<div id="checks"></div>
+</section>
+<section aria-labelledby="report-heading">
+<h2 id="report-heading">Audit bundle</h2>
+<div class="format-row"><label for="format">Report format</label><select id="format"><option value="text">Plain text</option><option value="json">JSON</option></select></div>
+<div class="actions"><button id="copy" type="button">Copy Report</button><button id="download" class="secondary" type="button">Download .txt</button></div>
+<pre id="report" aria-label="Generated audit report">TRU-AUDIT-BUNDLE
+not packed</pre>
+<p id="copy-status" class="hint" role="status" aria-live="polite"></p>
+</section>
+<script>
+"use strict";
+const metadataInput = document.getElementById("metadata");
+const sourceInput = document.getElementById("source");
+const logsInput = document.getElementById("logs");
+const formatInput = document.getElementById("format");
+const reportOutput = document.getElementById("report");
+const checksOutput = document.getElementById("checks");
+const summaryOutput = document.getElementById("summary");
+let auditData = null;
+
+function inputValue(element) {
+  const value = element.value.trim();
+  return value || "not packed";
+}
+function lineNumber(text, index) {
+  return text.slice(0, index).split("\n").length;
+}
+function collectMatches(text, regex, label, detail) {
+  const flags = regex.flags.includes("g") ? regex.flags : regex.flags + "g";
+  const scan = new RegExp(regex.source, flags);
+  const found = [];
+  let match;
+  while ((match = scan.exec(text)) !== null) {
+    found.push({line: lineNumber(text, match.index), match: match[0], detail});
+    if (match[0] === "") scan.lastIndex++;
+  }
+  return found.map(item => ({rule: label, status: "FAIL", line: item.line, finding: item.detail + ": " + item.match}));
+}
+function diffPaths(text) {
+  const paths = new Set();
+  let match;
+  const diffHeader = /^diff --git a\/(.+?) b\/(.+?)\s*$/gm;
+  while ((match = diffHeader.exec(text)) !== null) {
+    if (match[2] !== "/dev/null") paths.add(match[2]);
+  }
+  if (!paths.size) {
+    const newPath = /^\+\+\+ b\/(.+?)\s*$/gm;
+    while ((match = newPath.exec(text)) !== null) {
+      if (match[1] !== "/dev/null") paths.add(match[1]);
+    }
+  }
+  return Array.from(paths).sort();
+}
+function runAudit() {
+  const source = sourceInput.value;
+  const checks = [];
+  const rules = [
+    [/https?:\/\//gi, "External URL", "External URL signature found"],
+    [/\bfetch\s*\(/gi, "Network API", "Network request call found"],
+    [/\bXMLHttpRequest\b/gi, "Network API", "Network request API found"],
+    [/\bWebSocket\b/gi, "Network API", "Network socket API found"],
+    [/<script\b[^>]*\bsrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "External script", "External script source found"],
+    [/<link\b[^>]*\bhref\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "External stylesheet/link", "External link target found"],
+    [/\bgetUserMedia\b/gi, "Camera/media API", "Camera or media capture API found"],
+    [/\bmediaDevices\b/gi, "Camera/media API", "Media device API found"]
+  ];
+  if (!source.trim()) {
+    checks.push({rule: "Source scan", status: "NOT PACKED", line: "—", finding: "not packed"});
+    checks.push({rule: "Forbidden network and camera patterns", status: "NOT PACKED", line: "—", finding: "not packed — no source text supplied"});
+    checks.push({rule: "Explicit gap fallback", status: "NOT PACKED", line: "—", finding: "not packed — no source text supplied"});
+    checks.push({rule: "File count / single-file compliance", status: "NOT PACKED", line: "—", finding: "not packed — no file or diff supplied"});
+  } else {
+    rules.forEach(([pattern, label, detail]) => checks.push(...collectMatches(source, pattern, label, detail)));
+    if (!checks.some(row => row.status === "FAIL")) checks.push({rule: "Forbidden network and camera patterns", status: "PASS", line: "—", finding: "No listed network, external dependency, or camera/media signatures found in source input."});
+    const gapMatch = /not\s+packed/i.exec(source);
+    checks.push(gapMatch
+      ? {rule: "Explicit gap fallback", status: "PASS", line: lineNumber(source, gapMatch.index), finding: "Explicit not packed text is present."}
+      : {rule: "Explicit gap fallback", status: "FAIL", line: "—", finding: "Required not packed fallback was not found."});
+    const paths = diffPaths(source);
+    const fileCount = paths.length || 1;
+    const pathEvidence = paths.length ? "Detected paths: " + paths.join(", ") : "No diff file headers; treated the pasted source as one file.";
+    checks.push({rule: "File count / single-file compliance", status: fileCount === 1 ? "PASS" : "FAIL", line: "—", finding: fileCount + " file" + (fileCount === 1 ? "" : "s") + " counted. " + pathEvidence});
+  }
+  auditData = {
+    bundle: "TRU-AUDIT-BUNDLE",
+    generated_at: new Date().toISOString(),
+    repository_pr_metadata: inputValue(metadataInput),
+    changed_file_contents_or_diff: inputValue(sourceInput),
+    actions_check_logs: inputValue(logsInput),
+    checks
+  };
+  renderChecks(checks);
+  renderReport();
+  const failures = checks.filter(row => row.status === "FAIL").length;
+  summaryOutput.textContent = failures ? "FAIL — " + failures + " lane-law check(s) require review." : "Audit complete — no failed checks; fields without supplied evidence remain not packed.";
+  summaryOutput.className = "summary " + (failures ? "fail" : "pass");
+  document.getElementById("copy-status").textContent = "";
+}
+function renderChecks(rows) {
+  const table = document.createElement("table");
+  const head = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  ["Status", "Rule", "Line", "Finding"].forEach(label => { const th = document.createElement("th"); th.scope = "col"; th.textContent = label; headRow.appendChild(th); });
+  head.appendChild(headRow); table.appendChild(head);
+  const body = document.createElement("tbody");
+  rows.forEach(row => {
+    const tr = document.createElement("tr");
+    [["Status", row.status], ["Rule", row.rule], ["Line", String(row.line)], ["Finding", row.finding]].forEach(([label, value], index) => {
+      const td = document.createElement("td"); td.dataset.label = label; td.textContent = value;
+      if (index === 0) td.className = row.status === "PASS" ? "pass" : row.status === "FAIL" ? "fail" : "";
+      tr.appendChild(td);
+    });
+    body.appendChild(tr);
+  });
+  table.appendChild(body);
+  checksOutput.replaceChildren(table);
+}
+function reportText() {
+  if (!auditData) return "TRU-AUDIT-BUNDLE\nnot packed";
+  if (formatInput.value === "json") return JSON.stringify(auditData, null, 2);
+  const lines = [
+    "TRU-AUDIT-BUNDLE",
+    "Generated: " + auditData.generated_at,
+    "",
+    "[REPOSITORY / PR METADATA]",
+    auditData.repository_pr_metadata,
+    "",
+    "[CHANGED FILE CONTENTS / UNIFIED DIFF]",
+    auditData.changed_file_contents_or_diff,
+    "",
+    "[ACTIONS CHECK LOGS]",
+    auditData.actions_check_logs,
+    "",
+    "[TRU LANE-LAW CHECKS]"
+  ];
+  auditData.checks.forEach(check => lines.push(check.status + " | " + check.rule + " | line " + check.line + " | " + check.finding));
+  return lines.join("\n");
+}
+function renderReport() { reportOutput.textContent = reportText(); }
+async function copyReport() {
+  const text = reportText();
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const temporary = document.createElement("textarea");
+      temporary.value = text; temporary.setAttribute("readonly", "");
+      temporary.style.position = "fixed"; temporary.style.opacity = "0";
+      document.body.appendChild(temporary); temporary.select();
+      const copied = document.execCommand("copy"); temporary.remove();
+      if (!copied) throw new Error("Clipboard copy was not available");
+    }
+    document.getElementById("copy-status").textContent = "Report copied locally.";
+  } catch (error) {
+    document.getElementById("copy-status").textContent = "Copy was not available here. Select and copy the report text manually.";
+  }
+}
+function downloadReport() {
+  const blob = new Blob([reportText()], {type: "text/plain;charset=utf-8"});
+  const localUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = localUrl; link.download = "tru-audit-bundle.txt";
+  document.body.appendChild(link); link.click(); link.remove();
+  URL.revokeObjectURL(localUrl);
+}
+document.getElementById("run").addEventListener("click", runAudit);
+document.getElementById("copy").addEventListener("click", copyReport);
+document.getElementById("download").addEventListener("click", downloadReport);
+formatInput.addEventListener("change", renderReport);
+runAudit();
+</script>
+</main>
+</body>
+</html>
